@@ -100,7 +100,14 @@ def normalize_arabic(value):
     """Spelling-insensitive key used only for comparisons, never stored."""
     value = re.sub(r"[أإآ]", "ا", value or "")
     value = value.replace("ة", "ه").replace("ى", "ي").replace(" ", "")
+    # "عبد الله" / "عبدالله" / "عبدلله" are the same name.
+    value = value.replace("عبدال", "عبدل")
     return re.sub(r"^ال", "", value)
+
+
+def _first_word(value):
+    words = (value or "").split()
+    return normalize_arabic(words[0]) if words else ""
 
 
 def normalize_grade(value):
@@ -325,13 +332,21 @@ def _flag_duplicates(rows):
 
 
 def _same_family(group):
+    """Two of father / mother / surname agree across the group.
+
+    Works on import rows and on Student instances alike. The mother's
+    first name alone is accepted with the father, because the school writes
+    the mother's surname inconsistently.
+    """
     fathers = {normalize_arabic(r.father_name) for r in group}
     mothers = {normalize_arabic(r.mother_name) for r in group}
+    mother_first_names = {_first_word(r.mother_name) for r in group}
     surnames = {normalize_arabic(r.last_name) for r in group}
     return (
         (len(fathers) == 1 and len(mothers) == 1)
         or (len(fathers) == 1 and len(surnames) == 1)
         or (len(mothers) == 1 and len(surnames) == 1)
+        or (len(fathers) == 1 and len(mother_first_names) == 1 and "" not in mother_first_names)
     )
 
 
@@ -463,7 +478,7 @@ class Command(BaseCommand):
         try:
             with transaction.atomic():
                 guardian, password, guardian_status = self._guardian(
-                    phone, father, surname, actor, dry_run=dry_run
+                    phone, father, surname, members, actor, dry_run=dry_run
                 )
                 for row in pending:
                     self._create_student(row, guardian, academic_year, actor)
@@ -483,12 +498,23 @@ class Command(BaseCommand):
             "students": pending,
         }
 
-    def _guardian(self, phone, father, surname, actor, *, dry_run):
+    def _guardian(self, phone, father, surname, members, actor, *, dry_run):
         existing = User.objects.filter(username__iexact=phone).first()
         if existing is not None:
             if existing.role != User.Role.GUARDIAN:
                 raise _RowError(f"اسم المستخدم {phone} مستخدم لحساب ليس ولي أمر")
-            if normalize_arabic(existing.first_name) != normalize_arabic(father):
+            linked_students = list(
+                Student.objects.filter(guardian_link__guardian=existing)
+            )
+            same_family = (
+                normalize_arabic(existing.first_name) == normalize_arabic(father)
+                or any(
+                    _same_family([member, student])
+                    for member in members
+                    for student in linked_students
+                )
+            )
+            if not same_family:
                 raise _RowError(
                     f"يوجد حساب ولي أمر بالرقم {phone} باسم مختلف ({existing.get_full_name()})"
                 )

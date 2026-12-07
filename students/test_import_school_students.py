@@ -63,7 +63,7 @@ class HelperTests(TestCase):
         self.assertIsNone(parse_date("31\\2\\2015")[0])
 
 
-class ImportSchoolStudentsCommandTests(TestCase):
+class ImportCommandTestBase(TestCase):
     def setUp(self):
         self.actor = User.objects.create_superuser("importer", password="x")
         self.year = AcademicYear.objects.create(
@@ -120,6 +120,9 @@ class ImportSchoolStudentsCommandTests(TestCase):
             ],
         })
 
+
+
+class ImportSchoolStudentsCommandTests(ImportCommandTestBase):
     def test_dry_run_changes_nothing(self):
         output = self.run_command(self.sample_file(), "--dry-run")
 
@@ -207,3 +210,62 @@ class ImportSchoolStudentsCommandTests(TestCase):
         self.assertEqual(
             list(Student.objects.values_list("first_name", flat=True)), ["عمر"]
         )
+
+
+class FamilyMatchingTests(ImportCommandTestBase):
+    """Second batch: siblings of already-imported students, spelled differently."""
+
+    def first_batch(self):
+        return self.write_file({
+            "الاول": [
+                student_row(1, "30", "زيد", "السباعي", "عبدلله", "مرح ادريس", "ذكر", "1\\1\\2019", 988000001, "الأول A"),
+                student_row(2, "31", "امير", "مبارك", "ماهر", "نور عبد المولى", "ذكر", "1\\1\\2019", 934000002, "الأول A"),
+                student_row(3, "32", "عبد الملك", "مبارك", "محمد ماهر", "نور عبد المولى", "ذكر", "1\\1\\2018", 934000002, "الأول A"),
+            ],
+        })
+
+    def test_second_batch_joins_existing_family_despite_spelling(self):
+        self.run_command(self.first_batch())
+        second = self.write_file({
+            "الاول": [
+                student_row(1, "40", "تيم", "السباعي", "عبدالله", "مرح ادريس", "ذكر", "2\\2\\2019", "0988000001", "الأول A"),
+                student_row(2, "41", "وفاء", "مبارك", "محمد ماهر", "نور عبد المولى", "انثى", "3\\3\\2019", 934000002, "الأول A"),
+            ],
+        })
+
+        output = self.run_command(second)
+
+        self.assertIn("طلاب تم إدخالهم: 2", output)
+        self.assertEqual(User.objects.filter(role=User.Role.GUARDIAN).count(), 2)
+        self.assertEqual(
+            GuardianStudent.objects.get(student__first_name="تيم").guardian.username,
+            "0988000001",
+        )
+
+    def test_existing_phone_of_unrelated_family_is_rejected(self):
+        self.run_command(self.first_batch())
+        second = self.write_file({
+            "الاول": [
+                student_row(1, "50", "معتصم", "أبو واصل", "محمد خالد", "مريم داكي", "ذكر", "2\\2\\2019", 988000001, "الأول A"),
+            ],
+        })
+
+        output = self.run_command(second)
+
+        self.assertIn("طلاب تم إدخالهم: 0", output)
+        self.assertFalse(Student.objects.filter(first_name="معتصم").exists())
+
+    def test_same_father_and_mother_first_name_is_one_family(self):
+        path = self.write_file({
+            "الاول": [
+                student_row(1, "60", "ليال", "طيلمات", "إبراهيم", "شادن مجج اتاسي", "انثى", "1\\1\\2019", 993000003, "الأول A"),
+            ],
+            "السابع": [
+                student_row(1, "61", "ربا", "طليمات", "إبراهيم", "شادن الاتاسي", "انثى", "1\\1\\2013", 993000003, "السابع C"),
+            ],
+        })
+
+        output = self.run_command(path)
+
+        self.assertIn("طلاب تم إدخالهم: 2", output)
+        self.assertEqual(User.objects.filter(role=User.Role.GUARDIAN).count(), 1)
