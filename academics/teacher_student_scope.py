@@ -63,3 +63,52 @@ def can_teacher_access_enrollment(user, enrollment, *, on_date=None):
         user,
         on_date=on_date,
     ).exists()
+
+
+def _filter_by_teacher_assignments(queryset, user, *, lookup, assignment_field):
+    # A subquery keeps the annotated counts free of extra joins.
+    if not teacher_student_scope_applies(user):
+        return queryset
+    return queryset.filter(**{
+        f"{lookup}__in": _teacher_scope_assignments(user).values(assignment_field),
+    })
+
+
+def filter_assigned_academic_years(queryset, user):
+    return _filter_by_teacher_assignments(
+        queryset, user,
+        lookup="pk", assignment_field="section__academic_year_id",
+    )
+
+
+def filter_assigned_terms(queryset, user):
+    return _filter_by_teacher_assignments(
+        queryset, user,
+        lookup="academic_year_id", assignment_field="section__academic_year_id",
+    )
+
+
+def filter_assigned_grade_levels(queryset, user):
+    return _filter_by_teacher_assignments(
+        queryset, user,
+        lookup="pk", assignment_field="section__grade_level_id",
+    )
+
+
+def filter_assigned_sections(queryset, user):
+    return _filter_by_teacher_assignments(
+        queryset, user, lookup="pk", assignment_field="section_id",
+    )
+
+
+def filter_assigned_subjects(queryset, user):
+    return _filter_by_teacher_assignments(
+        queryset, user,
+        lookup="pk", assignment_field="grade_subject__subject_id",
+    )
+
+
+def filter_assigned_grade_subjects(queryset, user):
+    return _filter_by_teacher_assignments(
+        queryset, user, lookup="pk", assignment_field="grade_subject_id",
+    )

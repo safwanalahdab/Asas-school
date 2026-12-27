@@ -47,6 +47,14 @@ from .supervisor_academic_scope import (
     filter_queryset_by_stage,
     is_stage_allowed,
 )
+from .teacher_student_scope import (
+    filter_assigned_academic_years,
+    filter_assigned_grade_levels,
+    filter_assigned_grade_subjects,
+    filter_assigned_sections,
+    filter_assigned_subjects,
+    filter_assigned_terms,
+)
 
 ACADEMIC_PERMISSION_CLASSES = [
     IsAuthenticated,
@@ -78,6 +86,15 @@ class _AtomicCrudMixin:
     @transaction.atomic
     def perform_destroy(self, instance):
         instance.delete()
+
+
+class _TeacherAssignedResourceMixin:
+    """Teachers see only what their assignments cover, whatever they are granted."""
+
+    teacher_scope_filter = None
+
+    def get_queryset(self):
+        return self.teacher_scope_filter(super().get_queryset(), self.request.user)
 
 
 class _SupervisorGlobalAcademicWriteMixin:
@@ -162,6 +179,7 @@ class _SupervisorGradeLevelRelationScopeMixin(_SupervisorStageResourceMixin):
 
 class AcademicYearViewSet(
     ArabicApiResponseMixin,
+    _TeacherAssignedResourceMixin,
     _SupervisorGlobalAcademicWriteMixin,
     _AtomicCrudMixin,
     viewsets.ModelViewSet,
@@ -175,6 +193,7 @@ class AcademicYearViewSet(
     }
     queryset = AcademicYear.objects.all()
     serializer_class = AcademicYearSerializer
+    teacher_scope_filter = staticmethod(filter_assigned_academic_years)
     permission_classes = ACADEMIC_PERMISSION_CLASSES
     action_permissions = academic_action_permissions("academicyear")
     http_method_names = ACADEMIC_HTTP_METHODS
@@ -237,6 +256,7 @@ class AcademicYearViewSet(
 
 class TermViewSet(
     ArabicApiResponseMixin,
+    _TeacherAssignedResourceMixin,
     _SupervisorGlobalAcademicWriteMixin,
     _AtomicCrudMixin,
     viewsets.ModelViewSet,
@@ -253,6 +273,7 @@ class TermViewSet(
     ).all()
 
     serializer_class = TermSerializer
+    teacher_scope_filter = staticmethod(filter_assigned_terms)
     permission_classes = ACADEMIC_PERMISSION_CLASSES
     action_permissions = academic_action_permissions("term")
     http_method_names = ACADEMIC_HTTP_METHODS
@@ -302,6 +323,7 @@ class TermViewSet(
 
 class GradeLevelViewSet(
     ArabicApiResponseMixin,
+    _TeacherAssignedResourceMixin,
     _SupervisorGradeLevelScopeMixin,
     _AtomicCrudMixin,
     viewsets.ModelViewSet,
@@ -328,6 +350,7 @@ class GradeLevelViewSet(
     )
 
     serializer_class = GradeLevelSerializer
+    teacher_scope_filter = staticmethod(filter_assigned_grade_levels)
     permission_classes = ACADEMIC_PERMISSION_CLASSES
     action_permissions = academic_action_permissions("gradelevel")
     http_method_names = ACADEMIC_HTTP_METHODS
@@ -374,6 +397,7 @@ class GradeLevelViewSet(
 
 class SectionViewSet(
     ArabicApiResponseMixin,
+    _TeacherAssignedResourceMixin,
     _SupervisorGradeLevelRelationScopeMixin,
     _AtomicCrudMixin,
     viewsets.ModelViewSet,
@@ -401,6 +425,7 @@ class SectionViewSet(
     )
 
     serializer_class = SectionSerializer
+    teacher_scope_filter = staticmethod(filter_assigned_sections)
     permission_classes = ACADEMIC_PERMISSION_CLASSES
     action_permissions = academic_action_permissions("section")
     http_method_names = ACADEMIC_HTTP_METHODS
@@ -449,6 +474,7 @@ class SectionViewSet(
 
 class SubjectViewSet(
     ArabicApiResponseMixin,
+    _TeacherAssignedResourceMixin,
     _SupervisorGlobalAcademicWriteMixin,
     _AtomicCrudMixin,
     viewsets.ModelViewSet,
@@ -462,6 +488,7 @@ class SubjectViewSet(
     }
     queryset = Subject.objects.all()
     serializer_class = SubjectSerializer
+    teacher_scope_filter = staticmethod(filter_assigned_subjects)
     permission_classes = ACADEMIC_PERMISSION_CLASSES
     action_permissions = academic_action_permissions("subject")
     http_method_names = ACADEMIC_HTTP_METHODS
@@ -511,6 +538,7 @@ class SubjectViewSet(
 
 class GradeSubjectViewSet(
     ArabicApiResponseMixin,
+    _TeacherAssignedResourceMixin,
     _SupervisorGradeLevelRelationScopeMixin,
     _AtomicCrudMixin,
     viewsets.ModelViewSet,
@@ -529,6 +557,7 @@ class GradeSubjectViewSet(
     ).all()
 
     serializer_class = GradeSubjectSerializer
+    teacher_scope_filter = staticmethod(filter_assigned_grade_subjects)
     permission_classes = ACADEMIC_PERMISSION_CLASSES
     action_permissions = academic_action_permissions("gradesubject")
     http_method_names = ACADEMIC_HTTP_METHODS
