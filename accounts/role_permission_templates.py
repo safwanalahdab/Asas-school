@@ -54,6 +54,13 @@ _SUPERVISOR_PERMISSIONS = (
 }
 
 _TEACHER_PERMISSIONS = {
+    # Lookup lists for the assessment form, limited to the teacher's assignments.
+    "academics.view_academicyear",
+    "academics.view_gradelevel",
+    "academics.view_gradesubject",
+    "academics.view_section",
+    "academics.view_subject",
+    "academics.view_term",
     "announcements.view_announcement",
     "grades.add_assessment",
     "grades.change_assessment",
