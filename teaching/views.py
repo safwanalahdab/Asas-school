@@ -8,14 +8,15 @@ from audit_logs.models import AuditLog
 from audit_logs.services import get_actor_display, record_audit_event
 from django.db import transaction
 from django.db.models import F
+from django.db.models.deletion import ProtectedError
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import User
 from accounts.permissions import ActionBusinessPermission, PasswordChangeGate
 from academics.supervisor_academic_scope import (
-    can_access_grade_level,
-    can_access_section,
     filter_queryset_by_stage,
+    scope_allows_stage,
     supervisor_academic_scope_for,
 )
 from behavior.permissions import IsWebClientToken
@@ -25,7 +26,8 @@ from rest_framework.filters import OrderingFilter, SearchFilter
 from .filters import TeacherAssignmentFilter
 
 from .models import TeacherAssignment
-from .serializers import TeacherAssignmentSerializer
+from .serializers import TeacherAssignmentBulkSerializer, TeacherAssignmentSerializer
+from .services import create_teacher_assignments
 
 
 class TeacherAssignmentViewSet(ArabicApiResponseMixin, viewsets.ModelViewSet):
@@ -33,6 +35,7 @@ class TeacherAssignmentViewSet(ArabicApiResponseMixin, viewsets.ModelViewSet):
         "list": ("TEACHER_ASSIGNMENTS_RETRIEVED", "تم جلب قائمة تكليفات المعلمين بنجاح."),
         "retrieve": ("TEACHER_ASSIGNMENT_RETRIEVED", "تم جلب تكليف المعلم بنجاح."),
         "create": ("TEACHER_ASSIGNMENT_CREATED", "تم إنشاء تكليف المعلم بنجاح."),
+        "bulk_create": ("TEACHER_ASSIGNMENTS_CREATED", "تم إنشاء تكليفات المعلم بنجاح."),
         "partial_update": ("TEACHER_ASSIGNMENT_UPDATED", "تم تحديث تكليف المعلم بنجاح."),
         "end": ("TEACHER_ASSIGNMENT_ENDED", "تم إنهاء تكليف المعلّم بنجاح."),
         "reopen": ("TEACHER_ASSIGNMENT_REOPENED", "تمت إعادة فتح تكليف المعلّم بنجاح."),
@@ -53,6 +56,7 @@ class TeacherAssignmentViewSet(ArabicApiResponseMixin, viewsets.ModelViewSet):
         "list": "teaching.view_teacherassignment",
         "retrieve": "teaching.view_teacherassignment",
         "create": "teaching.add_teacherassignment",
+        "bulk_create": "teaching.add_teacherassignment",
         "partial_update": "teaching.change_teacherassignment",
         "end": "teaching.change_teacherassignment",
         "reopen": "teaching.change_teacherassignment",
@@ -83,8 +87,11 @@ class TeacherAssignmentViewSet(ArabicApiResponseMixin, viewsets.ModelViewSet):
         "teacher__last_name",
     ]
 
+    # Assignments often share a start date; the tie-breakers keep pages stable.
     ordering = [
         "-start_date",
+        "-created_at",
+        "id",
     ]
 
     http_method_names = [
@@ -124,7 +131,7 @@ class TeacherAssignmentViewSet(ArabicApiResponseMixin, viewsets.ModelViewSet):
                 section__academic_year_id=F("grade_subject__academic_year_id"),
             )
             return filter_queryset_by_stage(
-                queryset, user, stage_lookup="section__grade_level__stage"
+                queryset, user, stage_lookup="section__grade_level__stage", scope=scope
             )
 
         return queryset
@@ -147,13 +154,36 @@ class TeacherAssignmentViewSet(ArabicApiResponseMixin, viewsets.ModelViewSet):
             or grade_subject is None
             or section.grade_level_id != grade_subject.grade_level_id
             or section.academic_year_id != grade_subject.academic_year_id
-            or not can_access_section(user, section)
-            or not can_access_grade_level(user, grade_subject.grade_level)
+            # Both sides share this grade level, checked just above.
+            or not scope_allows_stage(scope, section.grade_level.stage)
         ):
             raise PermissionDenied({
                 "code": "SUPERVISOR_ACADEMIC_SCOPE_DENIED",
                 "detail": "التكليف المحدد خارج نطاق مراحل الموجّه أو غير متسق أكاديميًا.",
             })
+
+    # Validation locks the subject, so it must share the save's transaction.
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        return super().create(request, *args, **kwargs)
+
+    @transaction.atomic
+    def partial_update(self, request, *args, **kwargs):
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError as exc:
+            raise ValidationError(
+                {
+                    "code": "TEACHER_ASSIGNMENT_DELETE_BLOCKED",
+                    "detail": (
+                        "لا يمكن حذف التكليف لوجود واجبات مرتبطة به. "
+                        "يمكنك إنهاء التكليف بدلًا من حذفه."
+                    ),
+                }
+            ) from exc
 
     @transaction.atomic
     def perform_create(self, serializer):
@@ -165,6 +195,18 @@ class TeacherAssignmentViewSet(ArabicApiResponseMixin, viewsets.ModelViewSet):
             message=f"أنشأ {get_actor_display(self.request.user)} تكليف المعلم {assignment.teacher} لمادة {assignment.grade_subject.subject} في {assignment.section}.",
             target=assignment,
             metadata={"teacher": str(assignment.teacher), "subject": str(assignment.grade_subject.subject), "section": str(assignment.section), "start_date": assignment.start_date},
+        )
+
+    @action(detail=False, methods=["post"], url_path="bulk")
+    def bulk_create(self, request):
+        serializer = TeacherAssignmentBulkSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        assignments = create_teacher_assignments(
+            actor=request.user, **serializer.validated_data
+        )
+        return Response(
+            self.get_serializer(assignments, many=True).data,
+            status=status.HTTP_201_CREATED,
         )
 
     @transaction.atomic
@@ -203,10 +245,15 @@ class TeacherAssignmentViewSet(ArabicApiResponseMixin, viewsets.ModelViewSet):
         methods=["post"],
         url_path="end",
     )
+    @transaction.atomic
     def end(self, request, pk=None):
         assignment = self.get_object()
 
-        if assignment.end_date is not None:
+        # An end date still ahead, or today, can be moved; a past one is final.
+        if (
+            assignment.end_date is not None
+            and assignment.end_date < timezone.localdate()
+        ):
             raise ValidationError(
                 {
                     "code": "TEACHER_ASSIGNMENT_ALREADY_ENDED",
@@ -255,6 +302,7 @@ class TeacherAssignmentViewSet(ArabicApiResponseMixin, viewsets.ModelViewSet):
         )
 
     @action(detail=True, methods=["post"], url_path="reopen")
+    @transaction.atomic
     def reopen(self, request, pk=None):
         assignment = self.get_object()
         if assignment.end_date is None:

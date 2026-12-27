@@ -74,17 +74,18 @@ def get_request_ip(request):
     return request.META.get("REMOTE_ADDR") if request is not None else None
 
 
-def record_audit_event(
+def build_audit_event(
     *, actor, module, action, message, target=None, target_type=None,
     target_id=None, target_display=None, metadata=None, ip_address=None,
 ):
+    """Build an unsaved event, so callers can bulk_create several at once."""
     if target is not None:
         target_type = target_type or target._meta.label
         target_id = target_id if target_id is not None else target.pk
         target_display = target_display or str(target)
     if not target_type or target_id is None:
         raise ValueError("target أو target_type وtarget_id مطلوبان.")
-    return AuditLog.objects.create(
+    return AuditLog(
         actor=actor,
         actor_display=get_actor_display(actor)[:255],
         module=module,
@@ -96,6 +97,12 @@ def record_audit_event(
         metadata=sanitize_metadata(metadata or {}),
         ip_address=ip_address,
     )
+
+
+def record_audit_event(**kwargs):
+    event = build_audit_event(**kwargs)
+    event.save(force_insert=True)
+    return event
 
 
 def log_event(*, actor, action, instance, changes=None, resource_display=None, module=None, message=None):
